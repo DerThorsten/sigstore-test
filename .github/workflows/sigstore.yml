@@ -19,7 +19,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.8.1
       - name: Write a statement
-        run: echo '{"feedstock": "demo-feedstock", "files": {"build.sh": "abc123"}}' > statement.json
+        run: |
+          echo '{"feedstock": "demo-feedstock", "files": {"build.sh": "abc123"}}' > statement.json
       - name: Sign it, without any key of our own
         run: pixi run sigstore sign --bundle statement.sigstore.json statement.json
       - name: What is in the bundle
