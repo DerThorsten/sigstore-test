@@ -3,12 +3,102 @@
 Test: sign a file in GitHub Actions with sigstore, without keeping any
 key, and verify it in a second job that has no secret at all.
 
-Background: in
-[feedstock-ci-fingerprint](https://github.com/DerThorsten/feedstock-ci-fingerprint)
-a re-render service signs a file with a secret key that it has to keep
-for years. Sigstore could replace that key.
+## The actual problem
 
-## The idea in simple steps
+1. Every conda-forge feedstock has CI files. They tell GitHub how to
+   build the package and upload it.
+2. A program (conda-smithy) writes these files. Nobody reads them.
+3. So someone could change one by hand, and nobody would notice. The
+   package would be built with the changed file and published.
+
+**The plan against that** (prototype:
+[feedstock-ci-fingerprint](https://github.com/DerThorsten/feedstock-ci-fingerprint))
+
+4. Only one trusted service writes the CI files.
+5. It also writes a small file into the feedstock: "the CI files have
+   these hashes", and signs it.
+6. Before publishing a package, the upload server checks that signature
+   and compares the hashes with the CI files that were built.
+
+**The weak spot of that plan**
+
+7. To sign, the service needs a secret key, and it needs it for years.
+8. It is one key for all feedstocks. Whoever steals it can approve any
+   CI file in any feedstock.
+9. The service has to run untrusted recipes right next to that key.
+
+This repository tests whether sigstore can remove the key.
+
+## The flow with sigstore, step by step
+
+**Re-render (the service)**
+
+1. A maintainer asks for a re-render.
+2. The service runs as a GitHub Actions job. It writes the CI files and
+   the file with their hashes.
+3. It asks GitHub: "who am I?" GitHub answers with a signed note: "you
+   are the re-render workflow in conda-forge's repository".
+4. The job makes a brand new key, shows GitHub's note to sigstore, and
+   gets a certificate: "this key belongs to the re-render workflow,
+   valid for 10 minutes".
+5. It signs the file with the hashes, sigstore writes the signature
+   into its public logbook, and the job throws the key away.
+6. The service commits the CI files, the file with the hashes, and the
+   **bundle** (signature, certificate, logbook receipt) to the
+   feedstock.
+
+**Build and upload (the feedstock's CI)**
+
+7. The maintainer merges. CI builds the package.
+8. The job sends the upload request, together with GitHub's signed note
+   saying which commit it runs for.
+
+**Check (the upload server)**
+
+9. The server reads the commit from GitHub's note and looks at that
+   commit.
+10. It checks the bundle: is the certificate from sigstore, does it
+    name conda-forge's re-render workflow, does the signature fit the
+    file with the hashes, was it logged in time?
+11. It hashes the CI files of that commit and compares.
+12. All good: publish. Anything else: do not publish.
+
+The server needs no secret for any of this. The only thing it has to
+know in advance is the name of the workflow it trusts.
+
+```mermaid
+sequenceDiagram
+    participant M as Maintainer
+    participant S as Re-render service<br>(GitHub Actions job)
+    participant X as sigstore
+    participant F as Feedstock repo
+    participant C as CI job
+    participant U as Upload server
+
+    M->>S: please re-render
+    S->>S: write CI files + file with their hashes
+    S->>X: GitHub's note "I am the re-render workflow" + new key
+    X->>S: certificate, valid 10 minutes
+    S->>S: sign the hashes file, throw the key away
+    S->>X: record the signature in the public logbook
+    S->>F: commit CI files + hashes file + bundle
+    M->>F: merge
+    F->>C: build starts
+    C->>U: upload request + GitHub's note "I run commit X"
+    U->>F: read commit X
+    U->>U: check bundle, compare hashes
+    alt all good
+        U->>U: publish package
+    else
+        U->>M: refuse
+    end
+```
+
+**What this repository tests of that:** steps 3 to 5 and step 10, with
+a made-up file in place of the hashes file. The rest is in
+`feedstock-ci-fingerprint`.
+
+## What sigstore does, in simple steps
 
 **The worry**
 
