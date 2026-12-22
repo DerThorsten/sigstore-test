@@ -1,0 +1,62 @@
+name: sigstore
+
+# Only by hand: every run writes a permanent entry into sigstore's public log.
+on:
+  workflow_dispatch:
+
+env:
+  IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/sigstore.yml@refs/heads/main
+  ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  # Stands in for the re-render service. It may ask GitHub for an identity token.
+  sign:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.1
+      - name: Write a statement
+        run: echo '{"feedstock": "demo-feedstock", "files": {"build.sh": "abc123"}}' > statement.json
+      - name: Sign it, without any key of our own
+        run: pixi run sigstore sign --bundle statement.sigstore.json statement.json
+      - name: What is in the bundle
+        run: pixi run python show.py statement.sigstore.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed
+          path: |
+            statement.json
+            statement.sigstore.json
+
+  # Stands in for the upload server. It has no token permission and no secret.
+  verify:
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: prefix-dev/setup-pixi@v0.8.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed
+      - name: Signed by our workflow - must pass
+        run: >
+          pixi run sigstore verify identity statement.json
+          --bundle statement.sigstore.json
+          --cert-identity "$IDENTITY" --cert-oidc-issuer "$ISSUER"
+      - name: Expecting another repository - must fail
+        run: >
+          ! pixi run sigstore verify identity statement.json
+          --bundle statement.sigstore.json
+          --cert-identity "https://github.com/someone/else/.github/workflows/sigstore.yml@refs/heads/main"
+          --cert-oidc-issuer "$ISSUER"
+      - name: Changed statement - must fail
+        run: |
+          echo '{"feedstock": "demo-feedstock", "files": {"build.sh": "evil"}}' > statement.json
+          ! pixi run sigstore verify identity statement.json \
+            --bundle statement.sigstore.json \
+            --cert-identity "$IDENTITY" --cert-oidc-issuer "$ISSUER"
